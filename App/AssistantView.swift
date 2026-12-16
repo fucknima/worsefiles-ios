@@ -492,9 +492,6 @@ struct AssistantSettingsView: View {
                     .bold()
                 }
             }
-            .onDisappear {
-                saveKey(silent: true)
-            }
         }
     }
 
