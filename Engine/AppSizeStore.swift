@@ -85,7 +85,7 @@ final class AppSizeStore: ObservableObject {
         let requestGeneration = generation
         pending.insert(key)
         queue.async {
-            let bytes = Self.measure(key)
+            let bytes = Self.measurePath(key)
             DispatchQueue.main.async { [weak self] in
                 guard let self, requestGeneration == self.generation else { return }
                 self.pending.remove(key)
@@ -100,7 +100,26 @@ final class AppSizeStore: ObservableObject {
         }
     }
 
-    nonisolated private static func measure(_ path: String) -> Int64? {
+    // Used by tools that need an answer now rather than a row update later.
+    func measureNow(for path: String) async -> Int64? {
+        let key = PathTool.canonical(path)
+        if let bytes = sizes[key] { return bytes }
+        let bytes = await Task.detached(priority: .utility) {
+            Self.measurePath(key)
+        }.value
+        guard let bytes else {
+            failed.insert(key)
+            revision += 1
+            return nil
+        }
+        failed.remove(key)
+        sizes[key] = bytes
+        revision += 1
+        save()
+        return bytes
+    }
+
+    nonisolated static func measurePath(_ path: String) -> Int64? {
         let broker = SandboxBroker.shared
         guard (try? broker.access(path, quiet: true)) != nil else { return nil }
         defer { broker.release(path, quiet: true) }

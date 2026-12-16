@@ -1,0 +1,533 @@
+//
+//  AssistantView.swift
+//  WorseFiles
+//
+
+import SwiftUI
+import UIKit
+
+struct AssistantView: View {
+    @StateObject private var model = AssistantModel()
+    @State private var showSettings = false
+    @State private var confirmNew = false
+    @FocusState private var composing: Bool
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if model.messages.isEmpty {
+                        welcome
+                    }
+                    ForEach(model.messages) { message in
+                        AssistantMessageRow(message: message)
+                    }
+                    if model.isRunning {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text(model.status.isEmpty ? "处理中…" : model.status)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    if let error = model.errorMessage, !error.isEmpty {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.10),
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    Color.clear.frame(height: 1).id("assistant-bottom")
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .safeAreaInset(edge: .bottom) {
+                composer
+            }
+            .onChange(of: model.messages.last?.content) { _, _ in
+                scrollToBottom(proxy)
+            }
+            .onChange(of: model.messages.count) { _, _ in
+                scrollToBottom(proxy)
+            }
+            .onChange(of: model.isRunning) { _, _ in
+                scrollToBottom(proxy)
+            }
+        }
+        .navigationTitle("智能助手")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel("助手设置")
+
+                Menu {
+                    Button(role: .destructive) {
+                        confirmNew = true
+                    } label: {
+                        Label("新对话", systemImage: "square.and.pencil")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("更多")
+            }
+        }
+        .sheet(isPresented: $showSettings) {
+            AssistantSettingsView()
+        }
+        .confirmationDialog("开始新对话？", isPresented: $confirmNew, titleVisibility: .visible) {
+            Button("清空当前对话", role: .destructive) {
+                model.newConversation()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("当前对话和工具结果会从本机删除。")
+        }
+        .task {
+            model.reloadSettings()
+        }
+        .onChange(of: showSettings) { _, shown in
+            if !shown {
+                model.reloadSettings()
+            }
+        }
+    }
+
+    // MARK: - Welcome
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .font(.title2)
+                    .foregroundStyle(.purple)
+                    .frame(width: 36, height: 36)
+                    .background(Color.purple.opacity(0.14),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本机文件助手")
+                        .font(.headline)
+                    Text(model.modelName.isEmpty ? "先配置 OpenCode Go 和模型" : model.modelName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Text("可以直接查看其他 App 的容器：找 App、列目录、读文本/plist、搜索和看占用。当前版本只读，写入和清理请在 WorseFiles 界面里确认执行。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            if !model.hasKey {
+                Button {
+                    showSettings = true
+                } label: {
+                    Label("配置 OpenCode Go", systemImage: "key.fill")
+                }
+                .buttonStyle(.borderedProminent)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(suggestions, id: \.self) { suggestion in
+                        Button {
+                            model.draft = suggestion
+                            composing = true
+                        } label: {
+                            Text(suggestion)
+                                .font(.footnote)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var suggestions: [String] {
+        [
+            "哪个 App 的容器占空间最大？",
+            "列出系统 App，并说明哪些是顶层 App。",
+            "找一个你认识的 App，列出它 Documents 里最大的文件。",
+            "解释一个 App 里的 Info.plist，挑最重要的字段告诉我。",
+        ]
+    }
+
+    // MARK: - Composer
+
+    private var composer: some View {
+        VStack(spacing: 6) {
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("问点什么…", text: $model.draft, axis: .vertical)
+                    .lineLimit(1...5)
+                    .textFieldStyle(.plain)
+                    .focused($composing)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .disabled(model.isRunning)
+
+                if model.isRunning {
+                    Button {
+                        model.stop()
+                    } label: {
+                        Image(systemName: "stop.circle.fill")
+                            .font(.system(size: 30))
+                            .foregroundStyle(.red)
+                    }
+                    .accessibilityLabel("停止")
+                } else {
+                    Button {
+                        model.send()
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 30))
+                            .foregroundStyle(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.secondary.opacity(0.4) : Color.accentColor)
+                    }
+                    .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("发送")
+                }
+            }
+            HStack {
+                Text("文件内容会发送给 OpenCode 模型")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Text("只读")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 4)
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .background(.bar)
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.12)) {
+                proxy.scrollTo("assistant-bottom", anchor: .bottom)
+            }
+        }
+    }
+}
+
+// MARK: - Rows
+
+private struct AssistantMessageRow: View {
+    let message: AssistantMessage
+
+    var body: some View {
+        switch message.role {
+        case .user:
+            HStack {
+                Spacer(minLength: 36)
+                Text(message.content)
+                    .font(.body)
+                    .foregroundStyle(.white)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+        case .assistant:
+            VStack(alignment: .leading, spacing: 8) {
+                if !message.content.isEmpty {
+                    Text(message.content)
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                ForEach(message.toolCalls) { call in
+                    ToolCallCard(call: call)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        case .tool:
+            ToolResultCard(message: message)
+        }
+    }
+}
+
+private struct ToolCallCard: View {
+    let call: AssistantToolCall
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "wrench.and.screwdriver.fill")
+                .font(.caption)
+                .foregroundStyle(.purple)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("调用工具 · \(call.name)")
+                    .font(.caption.weight(.semibold))
+                Text(prettyArguments(call.arguments))
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.purple.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func prettyArguments(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = trimmed.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data),
+              let pretty = try? JSONSerialization.data(withJSONObject: object,
+                                                        options: [.prettyPrinted, .sortedKeys]),
+              let text = String(data: pretty, encoding: .utf8) else {
+            return trimmed.isEmpty ? "{}" : trimmed
+        }
+        return text
+    }
+}
+
+private struct ToolResultCard: View {
+    let message: AssistantMessage
+
+    var body: some View {
+        DisclosureGroup {
+            ScrollView {
+                Text(prettyContent)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 260)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.teal)
+                Text("工具结果 · \(message.toolName ?? "tool")")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(message.content.count) 字")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(10)
+        .background(Color.teal.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var prettyContent: String {
+        let trimmed = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let limit = 16_000
+        if trimmed.count <= limit { return trimmed }
+        return String(trimmed.prefix(limit)) + "\n…（界面预览已截断）"
+    }
+}
+
+// MARK: - Settings
+
+struct AssistantSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var apiKey = AssistantKeychain.load()
+    @AppStorage(AssistantPrefs.baseURLKey) private var baseURL = AssistantPrefs.defaultBaseURL
+    @AppStorage(AssistantPrefs.modelKey) private var model = ""
+    @AppStorage(AssistantPrefs.maxStepsKey) private var maxSteps = 8
+
+    @State private var models: [AssistantModelInfo] = []
+    @State private var loading = false
+    @State private var message: String?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("API Key", text: $apiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button {
+                        saveKey()
+                    } label: {
+                        Label("保存 API Key", systemImage: "key.fill")
+                    }
+                    if AssistantKeychain.hasKey() {
+                        Label("API Key 已保存在 Keychain", systemImage: "checkmark.circle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.green)
+                    }
+                } header: {
+                    Text("OpenCode Go")
+                } footer: {
+                    Text("在 OpenCode 控制台订阅 Go 后生成 API Key。Key 只保存在本机 Keychain，不写入日志。")
+                }
+
+                Section {
+                    TextField("Base URL", text: $baseURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.footnote, design: .monospaced))
+                    Button {
+                        fetchModels()
+                    } label: {
+                        if loading {
+                            HStack {
+                                ProgressView()
+                                Text("获取模型列表…")
+                            }
+                        } else {
+                            Label("保存并获取模型列表", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(loading)
+                    if let message {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                } header: {
+                    Text("服务地址")
+                } footer: {
+                    Text("默认使用 https://opencode.ai/zen/go/v1（OpenAI 兼容）。请求会携带 x-opencode-session。")
+                }
+
+                Section {
+                    TextField("模型 ID", text: $model)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.footnote, design: .monospaced))
+                    if !models.isEmpty {
+                        ForEach(models) { item in
+                            Button {
+                                model = item.id
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.id)
+                                            .font(.footnote.monospaced())
+                                            .foregroundStyle(.primary)
+                                        if let owner = item.ownedBy, !owner.isEmpty {
+                                            Text(owner)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    if item.id == model {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("模型")
+                } footer: {
+                    Text("模型列表来自 /models；也可以手动填写支持 tool calling 的模型 ID。")
+                }
+
+                Section {
+                    Stepper("最大工具步数：\(maxSteps)", value: $maxSteps, in: 2...20)
+                } header: {
+                    Text("限制")
+                } footer: {
+                    Text("每一步是一次模型请求；达到上限后助手会停下来，避免无限循环和消耗额度。")
+                }
+
+                Section {
+                    Text("当前版本为只读助手：可以读取、搜索、看大小和 plist，不能写入、删除、清理或恢复。文件片段会发送到 OpenCode 模型，敏感文件不要提问。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("说明")
+                }
+            }
+            .navigationTitle("助手设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") {
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") {
+                        saveKey()
+                        dismiss()
+                    }
+                    .bold()
+                }
+            }
+            .onDisappear {
+                saveKey(silent: true)
+            }
+        }
+    }
+
+    private func saveKey(silent: Bool = false) {
+        do {
+            try AssistantKeychain.save(apiKey)
+            if !silent { message = AssistantKeychain.hasKey() ? "已保存" : "已清除 API Key" }
+            errorMessage = nil
+        } catch {
+            if !silent { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func fetchModels() {
+        guard !loading else { return }
+        saveKey(silent: true)
+        guard AssistantKeychain.hasKey() else {
+            errorMessage = "先填写 API Key"
+            return
+        }
+        loading = true
+        errorMessage = nil
+        message = nil
+        Task {
+            do {
+                let list = try await OpenCodeClient.shared.fetchModels(apiKey: apiKey, baseURL: baseURL)
+                models = list
+                message = list.isEmpty ? "没有返回模型" : "已获取 \(list.count) 个模型"
+                if model.isEmpty, let first = list.first?.id {
+                    model = first
+                }
+            } catch {
+                models = []
+                errorMessage = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+}

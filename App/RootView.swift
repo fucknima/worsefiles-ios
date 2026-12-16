@@ -24,6 +24,7 @@ struct RootView: View {
         NavigationStack(path: $app.navPath) {
             List {
                 environmentSection
+                assistantSection
                 containersSection
                 maintenanceSection
                 ownSection
@@ -122,6 +123,24 @@ struct RootView: View {
             Text("环境")
         } footer: {
             Text("仅在 iOS 27.0.1 实测；worse_query 文档区间为 iOS 26.0–26.7.2 / 27.2，其余版本尽力而为。App Group 由签名提供并自动读取。")
+        }
+    }
+
+    private var assistantSection: some View {
+        Section {
+            NavigationLink {
+                AssistantView()
+            } label: {
+                RootRow(symbol: "sparkles",
+                        tint: .purple,
+                        title: "智能助手",
+                        subtitle: "通过 OpenCode Go 读取、查找和解释本机容器",
+                        detail: nil)
+            }
+        } header: {
+            Text("助手")
+        } footer: {
+            Text("当前版本只读；文件片段会发送给模型。")
         }
     }
 
