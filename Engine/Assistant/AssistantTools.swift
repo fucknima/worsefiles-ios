@@ -146,6 +146,7 @@ enum AssistantToolRouter {
         }
     }
 
+    @MainActor
     private static func listApps(_ args: [String: Any]) -> [String: Any] {
         let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let kind = appKind(args["kind"] as? String)
@@ -194,6 +195,7 @@ enum AssistantToolRouter {
         ]
     }
 
+    @MainActor
     private static func findApp(_ args: [String: Any]) throws -> [String: Any] {
         guard let query = stringValue(args["query"]), !query.isEmpty else {
             throw ToolError("find_app 需要 query")
@@ -228,6 +230,7 @@ enum AssistantToolRouter {
         return ["query": query, "total": rows.count, "matches": Array(rows.prefix(20))]
     }
 
+    @MainActor
     private static func appName(identifier: String, path: String) -> String {
         if !identifier.isEmpty, let name = AppNames.shared.name(for: identifier), !name.isEmpty {
             return name
@@ -238,6 +241,7 @@ enum AssistantToolRouter {
 
     // MARK: - Filesystem tools
 
+    @MainActor
     private static func listDir(_ args: [String: Any]) async throws -> String {
         let path = try checkedPath(try requireString(args, "path"))
         let limit = max(1, min(200, intValue(args["limit"]) ?? 60))
@@ -275,6 +279,7 @@ enum AssistantToolRouter {
         ])
     }
 
+    @MainActor
     private static func statPath(_ args: [String: Any]) async throws -> String {
         let path = try checkedPath(try requireString(args, "path"))
         let info = try await detached { () -> FileInfo in
@@ -422,6 +427,7 @@ enum AssistantToolRouter {
         }
     }
 
+    @MainActor
     private static func getAppSize(_ args: [String: Any]) async throws -> String {
         let path = try checkedPath(try requireString(args, "path"))
         let bytes = await AppSizeStore.shared.measureNow(for: path)
