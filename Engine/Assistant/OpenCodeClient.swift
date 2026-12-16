@@ -197,7 +197,7 @@ final class OpenCodeClient {
                   let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
                 continue
             }
-            if let error = object["error"] {
+            if object["error"] != nil {
                 throw AssistantClientError.http(200, Self.errorText(data))
             }
             guard let choices = object["choices"] as? [[String: Any]],
@@ -287,7 +287,7 @@ final class OpenCodeClient {
             }
             if let message = object["message"] as? String { return message }
         }
-        return String(data: data.prefix(600), encoding: .utf8)?
+        return String(data: Data(data.prefix(600)), encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 }

@@ -21,6 +21,7 @@ struct SettingsView: View {
     @State private var groupSnapshot = AppGroupResolver.snapshot()
     @State private var clearTarget: ClearTarget?
     @State private var showIntro = false
+    @State private var showAssistantSettings = false
 
     private enum ClearTarget: String, Identifiable, Equatable {
         case scans = "扫描结果"
@@ -34,6 +35,7 @@ struct SettingsView: View {
                 groupSection
                 browsingSection
                 cacheSection
+                assistantSection
                 sandboxSection
                 aboutSection
             }
@@ -49,6 +51,9 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showIntro) {
                 IntroView()
+            }
+            .sheet(isPresented: $showAssistantSettings) {
+                AssistantSettingsView()
             }
             .confirmationDialog("清除缓存",
                                 isPresented: Binding(
@@ -188,6 +193,20 @@ struct SettingsView: View {
             Text("缓存")
         } footer: {
             Text("扫描结果保存在本应用 Application Support，删除应用即清除。")
+        }
+    }
+
+    private var assistantSection: some View {
+        Section {
+            Button {
+                showAssistantSettings = true
+            } label: {
+                Label("助手设置（OpenCode Go）", systemImage: "sparkles")
+            }
+        } header: {
+            Text("智能助手")
+        } footer: {
+            Text("配置 API Key、服务地址、模型和最大工具步数。API Key 保存在 Keychain；当前版本只读。")
         }
     }
 
