@@ -97,7 +97,7 @@ final class OpenCodeClient {
         guard let url = modelsURL(baseURL) else { throw AssistantClientError.badURL(baseURL) }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        for (key, value) in headers(apiKey: apiKey, sessionID: nil, stream: false) {
+        for (key, value) in headers(apiKey: apiKey, sessionID: UUID().uuidString, stream: false) {
             request.setValue(value, forHTTPHeaderField: key)
         }
         let (data, response) = try await session.data(for: request)
@@ -240,7 +240,7 @@ final class OpenCodeClient {
         var calls: [AssistantToolCall] = []
         for index in order {
             guard let part = parts[index], !part.name.isEmpty else { continue }
-            let id = part.id.isEmpty ? "call_\(index)" : part.id
+            let id = part.id.isEmpty ? "call_\(UUID().uuidString.prefix(8))_\(index)" : part.id
             calls.append(AssistantToolCall(id: id, name: part.name, arguments: part.arguments))
         }
 
@@ -271,7 +271,7 @@ final class OpenCodeClient {
             for (index, row) in rows.enumerated() {
                 guard let function = row["function"] as? [String: Any],
                       let name = function["name"] as? String, !name.isEmpty else { continue }
-                let id = row["id"] as? String ?? "call_\(index)"
+                let id = row["id"] as? String ?? "call_\(UUID().uuidString.prefix(8))_\(index)"
                 let arguments = function["arguments"] as? String ?? ""
                 calls.append(AssistantToolCall(id: id, name: name, arguments: arguments))
             }

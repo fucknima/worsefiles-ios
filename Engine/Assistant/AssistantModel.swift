@@ -25,7 +25,7 @@ final class AssistantModel: ObservableObject {
 
     init() {
         if let disk = AssistantStore.load() {
-            messages = disk.messages
+            messages = disk.messages.filter { !($0.role == .assistant && $0.content.isEmpty && $0.toolCalls.isEmpty) }
             sessionID = disk.sessionID.isEmpty ? UUID().uuidString : disk.sessionID
         } else {
             messages = []

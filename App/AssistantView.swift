@@ -384,7 +384,10 @@ struct AssistantSettingsView: View {
                 } header: {
                     Text("OpenCode Go")
                 } footer: {
-                    Text("在 OpenCode 控制台订阅 Go 后生成 API Key。Key 只保存在本机 Keychain，不写入日志。")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("在 OpenCode 控制台订阅 Go 后生成 API Key。Key 只保存在本机 Keychain，不写入日志。")
+                        Link("打开 OpenCode 控制台", destination: URL(string: "https://opencode.ai/console/go")!)
+                    }
                 }
 
                 Section {
