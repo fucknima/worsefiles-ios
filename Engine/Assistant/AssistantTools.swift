@@ -603,7 +603,7 @@ enum AssistantToolRouter {
         }
         try await approve("永久删除", "路径：\(path)\n类型：\(isDir ? "目录（递归）" : "文件")\n无法撤销。",
                           confirmTitle: "删除", destructive: true)
-        let result = await detached { FileService.shared.remove(paths: [path]) }
+        let result = try await detached { FileService.shared.remove(paths: [path]) }
         invalidateSize(for: path)
         return encode(["ok": result.failed == 0, "done": result.done, "messages": result.messages])
     }
@@ -624,7 +624,7 @@ enum AssistantToolRouter {
                           "源：\(source)\n目标目录：\(destination)",
                           confirmTitle: moving ? "移动" : "复制",
                           destructive: moving)
-        let result = await detached { FileService.shared.transfer(paths: [source], to: destination, moving: moving) }
+        let result = try await detached { FileService.shared.transfer(paths: [source], to: destination, moving: moving) }
         invalidateSize(for: source)
         invalidateSize(for: destination)
         return encode(["ok": result.failed == 0, "done": result.done, "messages": result.messages])
@@ -798,7 +798,7 @@ enum AssistantToolRouter {
                                    scanned: plan.scanned,
                                    failed: plan.failed,
                                    date: Date())
-        let report = await detached {
+        let report = try await detached {
             CleanupEngine.shared.clean(plan: filtered, token: CancelToken()) { _ in }
         }
         for path in report.cleaned { AppSizeStore.shared.invalidate(path) }

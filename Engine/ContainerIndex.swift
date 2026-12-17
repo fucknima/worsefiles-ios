@@ -314,7 +314,7 @@ final class ContainerIndex: ObservableObject {
             Self.directRootPaths(roots)
         }.value
         let directRoots = Array(direct.keys)
-        let scanRoots = roots.filter { !direct.contains($0) }
+        let scanRoots = roots.filter { direct[$0] == nil }
         let directByRoot = directRoots.isEmpty
             ? [:]
             : catalog.mergeRootScan(results: direct,
