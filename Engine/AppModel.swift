@@ -42,7 +42,6 @@ final class AppModel: ObservableObject {
 
     init() {
         load()
-        JobCenter.shared.register()
         Task.detached(priority: .utility) {
             BlobswapSupport.bootstrapIfNeeded()
         }

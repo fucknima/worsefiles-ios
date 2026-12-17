@@ -65,3 +65,15 @@ before falling back to worse_query. blobswap credits lostfnm's hotd0g.
 
 WorseFiles is not affiliated with Apple or with forcequitOS. It is a developer
 tool and a proof of concept, not a jailbreak.
+
+Background continued-task behaviour (aermes)
+https://github.com/aermes-ai/expo-continued-task
+License: MIT
+Copyright (c) aermes
+
+The measured rules in JobCenter.swift — a fresh task identifier per
+submission, a moving progress bar that stays under 100% while work is owed,
+filling the bar before completion, and never completing the system task with
+success: false — follow the on-device findings published with
+expo-continued-task ("What iOS 26 background tasks actually do"). No
+JavaScript or Expo code is bundled; the Swift implementation is WorseFiles' own.

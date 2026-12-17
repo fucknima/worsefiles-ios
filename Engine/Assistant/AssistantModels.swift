@@ -34,6 +34,9 @@ struct AssistantDisk: Codable {
     var sessionID: String
     var messages: [AssistantMessage]
     var updatedAt: Date
+    /// Set when the system reclaimed the background task mid-run; the next
+    /// foreground tap on 继续 resumes the loop from the saved messages.
+    var pausedAfterBackground: Bool?
 }
 
 enum AssistantStore {

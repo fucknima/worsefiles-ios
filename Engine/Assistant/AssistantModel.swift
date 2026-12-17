@@ -18,8 +18,8 @@ final class AssistantModel: ObservableObject {
     @Published var isRunning = false
     @Published var status = "" {
         didSet {
-            guard isRunning, oldValue != status else { return }
-            JobCenter.shared.update(phase: status, completed: 0, total: 0)
+            guard oldValue != status else { return }
+            reportBackgroundProgress()
         }
     }
     @Published var errorMessage: String?
@@ -27,6 +27,9 @@ final class AssistantModel: ObservableObject {
     @Published private(set) var hasKey = AssistantKeychain.hasKey()
     @Published private(set) var contextUsed = 0
     @Published private(set) var contextWindow = AssistantPrefs.contextWindow
+    /// True when iOS reclaimed the background task. The conversation is
+    /// intact; tapping 继续 starts a fresh background task at the same spot.
+    @Published private(set) var pausedAfterBackground = false
 
     private var sessionID: String
     private var runTask: Task<Void, Never>?
@@ -35,10 +38,19 @@ final class AssistantModel: ObservableObject {
     private var ownsBackgroundJob = false
     private var deltaCounter = 0
 
+    // Progress for BGContinuedProcessingTask: a steady, cost-like bar that
+    // keeps moving while work is running and stays under 100% until done.
+    private let progressTotal: Int64 = 10_000
+    private var progressFraction: Double = 0
+    private var progressElapsed = 0
+    private var progressTicker: Task<Void, Never>?
+    private var inFlightPlaceholderID: UUID?
+
     init() {
         if let disk = AssistantStore.load() {
             messages = disk.messages.filter { !($0.role == .assistant && $0.content.isEmpty && $0.toolCalls.isEmpty) }
             sessionID = disk.sessionID.isEmpty ? UUID().uuidString : disk.sessionID
+            pausedAfterBackground = (disk.pausedAfterBackground ?? false) && !messages.isEmpty
         } else {
             messages = []
             sessionID = UUID().uuidString
@@ -56,23 +68,29 @@ final class AssistantModel: ObservableObject {
         stop()
         messages = []
         sessionID = UUID().uuidString
+        pausedAfterBackground = false
         errorMessage = nil
         save()
     }
 
     func stop() {
+        let wasActive = isRunning || pausedAfterBackground
         activeRunID = nil
         runToken?.cancel()
         AssistantApprovalCenter.shared.cancelIfPending()
         runToken = nil
         runTask?.cancel()
         runTask = nil
+        stopProgressTicker()
+        cleanupInFlightPlaceholder()
+        pausedAfterBackground = false
         isRunning = false
         status = ""
         if ownsBackgroundJob {
             ownsBackgroundJob = false
-            JobCenter.shared.finish(success: false)
+            JobCenter.shared.finish(success: false, note: "已手动停止")
         }
+        if wasActive { save() }
     }
 
     func send() {
@@ -89,21 +107,90 @@ final class AssistantModel: ObservableObject {
 
         draft = ""
         errorMessage = nil
+        if pausedAfterBackground {
+            pausedAfterBackground = false
+            repairIncompleteTurns()
+        }
         messages.append(AssistantMessage(role: .user, content: text))
         save()
 
-        let runID = UUID()
-        let token = CancelToken()
+        launchRun(runID: UUID(), token: CancelToken(), allowBackground: true)
+    }
+
+    /// Called from the 继续 button after iOS reclaimed the background task.
+    /// This is a person's tap, so it can submit a fresh continued task.
+    func resumeFromBackgroundPause() {
+        guard !isRunning, pausedAfterBackground else { return }
+        guard AssistantKeychain.hasKey() else {
+            errorMessage = "请先在右上角设置里填写 OpenCode Go API Key。"
+            return
+        }
+        guard !AssistantPrefs.model.isEmpty else {
+            errorMessage = "请先在设置里选择模型。"
+            return
+        }
+        repairIncompleteTurns()
+        pausedAfterBackground = false
+        errorMessage = nil
+        guard !messages.isEmpty else {
+            save()
+            return
+        }
+        save()
+        launchRun(runID: UUID(), token: CancelToken(), allowBackground: true)
+        Log.info("assistant resumed after background pause")
+    }
+
+    private func launchRun(runID: UUID, token: CancelToken, allowBackground: Bool) {
         activeRunID = runID
         runToken = token
         isRunning = true
-        status = "思考中…"
-        ownsBackgroundJob = JobCenter.shared.begin(title: "智能助手",
-                                                   subtitle: "思考中…",
-                                                   token: token)
+        errorMessage = nil
+        pausedAfterBackground = false
+        progressFraction = 0
+        progressElapsed = 0
+        inFlightPlaceholderID = nil
+        status = "准备…"
+        ownsBackgroundJob = false
+        if allowBackground {
+            ownsBackgroundJob = JobCenter.shared.begin(
+                title: "智能助手",
+                subtitle: "准备…",
+                token: token,
+                total: progressTotal,
+                onExpire: { [weak self] in
+                    self?.backgroundExpired(runID: runID)
+                }
+            )
+        }
+        startProgressTicker(runID: runID)
+        reportBackgroundProgress()
         runTask = Task { [weak self] in
             await self?.runLoop(runID: runID, token: token)
         }
+    }
+
+    /// The system reclaimed (or the user stopped from the system UI) the
+    /// continued task. End the in-process turn right away, keep every
+    /// completed message, and leave a resumable pause marker.
+    private func backgroundExpired(runID: UUID) {
+        guard activeRunID == runID, isRunning else { return }
+        ownsBackgroundJob = false
+        pausedAfterBackground = true
+        activeRunID = nil
+        runToken = nil
+        let task = runTask
+        runTask = nil
+        stopProgressTicker()
+        AssistantApprovalCenter.shared.cancelIfPending()
+        task?.cancel()
+        cleanupInFlightPlaceholder()
+        isRunning = false
+        status = ""
+        errorMessage = nil
+        save()
+        updateContextUsage()
+        Log.info("assistant paused: background task expired")
     }
 
     // MARK: - Loop
@@ -114,13 +201,17 @@ final class AssistantModel: ObservableObject {
                 activeRunID = nil
                 runToken = nil
                 runTask = nil
+                stopProgressTicker()
+                cleanupInFlightPlaceholder()
                 isRunning = false
                 status = ""
+                let cancelled = token.isCancelled
                 save()
                 updateContextUsage()
                 if ownsBackgroundJob {
                     ownsBackgroundJob = false
-                    JobCenter.shared.finish(success: !token.isCancelled)
+                    JobCenter.shared.finish(success: !cancelled,
+                                            note: cancelled ? "已停止" : "回答已生成")
                 }
             }
         }
@@ -161,6 +252,7 @@ final class AssistantModel: ObservableObject {
             if Task.isCancelled || activeRunID != runID || token.isCancelled { return }
 
             let placeholderID = UUID()
+            inFlightPlaceholderID = placeholderID
             messages.append(AssistantMessage(id: placeholderID, role: .assistant))
             let wire = AssistantContext.wireMessages(messages, system: AssistantPrompt.system())
             status = firstRequest ? "思考中…" : "分析工具结果…"
@@ -185,6 +277,8 @@ final class AssistantModel: ObservableObject {
                     messages[index].content = turn.content
                     messages[index].toolCalls = turn.toolCalls
                 }
+                inFlightPlaceholderID = nil
+                bumpProgress(0.005)
                 save()
 
                 if turn.toolCalls.isEmpty {
@@ -215,6 +309,7 @@ final class AssistantModel: ObservableObject {
                                                      content: result,
                                                      toolCallID: call.id,
                                                      toolName: call.name))
+                    bumpProgress(0.01)
                     save()
                 }
                 status = "分析工具结果…"
@@ -225,10 +320,10 @@ final class AssistantModel: ObservableObject {
                 if AssistantContext.isContextLengthError(error.localizedDescription), !contextRetryUsed {
                     contextRetryUsed = true
                     if let index = messages.firstIndex(where: { $0.id == placeholderID }),
-                       messages[index].content.isEmpty,
                        messages[index].toolCalls.isEmpty {
                         messages.remove(at: index)
                     }
+                    inFlightPlaceholderID = nil
                     let compacted = await compactIfNeeded(key: key,
                                                           model: model,
                                                           baseURL: baseURL,
@@ -238,10 +333,10 @@ final class AssistantModel: ObservableObject {
                     if compacted { continue }
                 }
                 if let index = messages.firstIndex(where: { $0.id == placeholderID }),
-                   messages[index].content.isEmpty,
                    messages[index].toolCalls.isEmpty {
                     messages.remove(at: index)
                 }
+                inFlightPlaceholderID = nil
                 errorMessage = error.localizedDescription
                 save()
                 return
@@ -368,8 +463,94 @@ final class AssistantModel: ObservableObject {
     private func save() {
         AssistantStore.save(AssistantDisk(sessionID: sessionID,
                                           messages: messages,
-                                          updatedAt: Date()))
+                                          updatedAt: Date(),
+                                          pausedAfterBackground: pausedAfterBackground))
         updateContextUsage()
+    }
+
+    // MARK: - Background progress / resume helpers
+
+    private func startProgressTicker(runID: UUID) {
+        stopProgressTicker()
+        progressTicker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self,
+                      self.activeRunID == runID, self.isRunning else { return }
+                self.progressElapsed += 1
+                // 0.97 over about 12 minutes. Constant movement on purpose:
+                // a static or full bar is what gets a continued task expired.
+                self.progressFraction = min(0.97, self.progressFraction + 0.00135)
+                self.reportBackgroundProgress()
+            }
+        }
+    }
+
+    private func stopProgressTicker() {
+        progressTicker?.cancel()
+        progressTicker = nil
+    }
+
+    private func bumpProgress(_ delta: Double) {
+        progressFraction = min(0.97, progressFraction + delta)
+        reportBackgroundProgress()
+    }
+
+    private func reportBackgroundProgress() {
+        guard ownsBackgroundJob, isRunning else { return }
+        let fraction = min(0.97, max(0, progressFraction))
+        let done = Int64((fraction * Double(progressTotal)).rounded(.down))
+        let clock = String(format: "%02d:%02d", progressElapsed / 60, progressElapsed % 60)
+        JobCenter.shared.update(phase: status.isEmpty ? "处理中…" : status,
+                                completed: done,
+                                total: progressTotal,
+                                detail: clock)
+    }
+
+    private func cleanupInFlightPlaceholder() {
+        guard let id = inFlightPlaceholderID else { return }
+        inFlightPlaceholderID = nil
+        if let index = messages.firstIndex(where: { $0.id == id }),
+           messages[index].toolCalls.isEmpty {
+            messages.remove(at: index)
+        }
+    }
+
+    /// Make the history valid for the next request after a pause: every
+    /// assistant tool call gets a result, missing ones are marked as not
+    /// executed, and an empty trailing assistant message is dropped.
+    private func repairIncompleteTurns() {
+        var output: [AssistantMessage] = []
+        var index = 0
+        while index < messages.count {
+            let message = messages[index]
+            output.append(message)
+            if message.role == .assistant && !message.toolCalls.isEmpty {
+                var cursor = index + 1
+                var answered = Set<String>()
+                while cursor < messages.count, messages[cursor].role == .tool {
+                    if let id = messages[cursor].toolCallID { answered.insert(id) }
+                    output.append(messages[cursor])
+                    cursor += 1
+                }
+                for call in message.toolCalls where !answered.contains(call.id) {
+                    output.append(AssistantMessage(role: .tool,
+                                                   content: "{\"error\":\"后台暂停时该工具未完成，可按需重新调用。\"}",
+                                                   toolCallID: call.id,
+                                                   toolName: call.name))
+                }
+                index = cursor
+            } else {
+                index += 1
+            }
+        }
+        while let last = output.last,
+              last.role == .assistant,
+              last.toolCalls.isEmpty,
+              last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            output.removeLast()
+        }
+        messages = output
     }
 
     private func updateContextUsage() {

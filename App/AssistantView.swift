@@ -41,6 +41,29 @@ struct AssistantView: View {
                             .background(Color.orange.opacity(0.10),
                                         in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
+                    if model.pausedAfterBackground && !model.isRunning {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "pause.circle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.title3)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("后台运行已暂停")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("系统回收了后台任务；对话和已完成的步骤已保存。点“继续”从断点接着执行。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            Button("继续") {
+                                model.resumeFromBackgroundPause()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                        .padding(10)
+                        .background(Color.orange.opacity(0.10),
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
                     Color.clear.frame(height: 1).id("assistant-bottom")
                 }
                 .padding(.horizontal, 14)
@@ -58,6 +81,9 @@ struct AssistantView: View {
                 scrollToBottom(proxy)
             }
             .onChange(of: model.isRunning) { _, _ in
+                scrollToBottom(proxy)
+            }
+            .onChange(of: model.pausedAfterBackground) { _, _ in
                 scrollToBottom(proxy)
             }
         }

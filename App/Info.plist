@@ -44,7 +44,7 @@
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>com.kestrel.worsefiles.continued</string>
+		<string>com.kestrel.worsefiles.continued.*</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>

@@ -53,8 +53,11 @@ final class OpenCodeClient {
 
     private init() {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 120
-        config.timeoutIntervalForResource = 600
+        // Reasoning models can think for a while before the first SSE byte;
+        // background network can be slow to wake. Keep one turn alive longer
+        // instead of failing a backgrounded assistant after two minutes.
+        config.timeoutIntervalForRequest = 600
+        config.timeoutIntervalForResource = 3600
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpCookieStorage = nil
         session = URLSession(configuration: config)
