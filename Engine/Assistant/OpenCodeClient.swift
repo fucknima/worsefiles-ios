@@ -13,6 +13,10 @@ import Foundation
 struct AssistantModelInfo: Identifiable, Hashable {
     let id: String
     let ownedBy: String?
+    let contextWindow: Int?
+    let maxOutput: Int?
+    let reasoningEfforts: [String]
+    let supportsTools: Bool
 }
 
 struct AssistantTurn {
@@ -119,7 +123,20 @@ final class OpenCodeClient {
         for row in rows {
             guard let identifier = row["id"] as? String, !identifier.isEmpty else { continue }
             guard seen.insert(identifier).inserted else { continue }
-            models.append(AssistantModelInfo(id: identifier, ownedBy: row["owned_by"] as? String))
+            let limit = row["limit"] as? [String: Any]
+            let context = (limit?["context"] as? NSNumber)?.intValue
+            let output = (limit?["output"] as? NSNumber)?.intValue
+            let capabilities = row["capabilities"] as? [String: Any]
+            let tools = capabilities?["tools"] as? [String: Any]
+            let supportsTools = (tools?["supported"] as? Bool) ?? true
+            let reasoning = capabilities?["reasoning"] as? [String: Any]
+            let efforts = (reasoning?["effort"] as? [String]) ?? []
+            models.append(AssistantModelInfo(id: identifier,
+                                             ownedBy: row["owned_by"] as? String,
+                                             contextWindow: context,
+                                             maxOutput: output,
+                                             reasoningEfforts: efforts,
+                                             supportsTools: supportsTools))
         }
         return models.sorted { $0.id.localizedCaseInsensitiveCompare($1.id) == .orderedAscending }
     }
@@ -132,6 +149,7 @@ final class OpenCodeClient {
                     sessionID: String,
                     messages: [[String: Any]],
                     tools: [[String: Any]],
+                    reasoningEffort: String? = nil,
                     onDelta: @escaping (String) -> Void) async throws -> AssistantTurn {
         guard !apiKey.isEmpty else { throw AssistantClientError.missingKey }
         guard let url = chatURL(baseURL) else { throw AssistantClientError.badURL(baseURL) }
@@ -149,6 +167,9 @@ final class OpenCodeClient {
         if !tools.isEmpty {
             body["tools"] = tools
             body["tool_choice"] = "auto"
+        }
+        if let reasoningEffort, !reasoningEffort.isEmpty, reasoningEffort != "auto", reasoningEffort != "off" {
+            body["reasoning_effort"] = reasoningEffort
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
 

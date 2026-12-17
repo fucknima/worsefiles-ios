@@ -238,7 +238,7 @@ struct DiagnosticsContent: View {
         detail.append("图标缓存：\(AppIconStore.shared.cachedCount) 个，失败 \(AppIconStore.shared.missCount) 次")
         detail.append("大小缓存：\(AppSizeStore.shared.cachedCount) 个容器")
         detail.append("后台继续：\(JobCenter.shared.diagnostic)")
-        detail.append("智能助手：\(AssistantKeychain.hasKey() ? "已配置 Key" : "未配置 Key") · \(AssistantPrefs.model.isEmpty ? "未选择模型" : AssistantPrefs.model)")
+        detail.append("智能助手：\(AssistantKeychain.hasKey() ? "已配置 Key" : "未配置 Key") · \(AssistantPrefs.model.isEmpty ? "未选择模型" : AssistantPrefs.model) · 上下文 \(AssistantPrefs.contextWindow) · 思考 \(AssistantPrefs.thinking)")
         let appCounts = AppCatalog.shared.dataRootCounts()
         detail.append("应用分组：用户 \(appCounts[.user] ?? 0) / 系统 \(appCounts[.system] ?? 0) / 服务 \(appCounts[.service] ?? 0)")
         let appPaths = Catalog.shared.scanRecord(for: Roots.dataApplication.path)?.paths ?? []

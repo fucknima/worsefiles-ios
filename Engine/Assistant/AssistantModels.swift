@@ -17,6 +17,7 @@ enum AssistantRole: String, Codable {
     case user
     case assistant
     case tool
+    case summary
 }
 
 struct AssistantMessage: Codable, Identifiable, Equatable {

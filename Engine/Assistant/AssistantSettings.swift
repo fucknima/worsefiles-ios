@@ -12,9 +12,16 @@ import Security
 enum AssistantPrefs {
     static let baseURLKey = "assistantBaseURL"
     static let modelKey = "assistantModel"
-    static let maxStepsKey = "assistantMaxSteps"
+    static let thinkingKey = "assistantThinking"
+    static let modelInfoIDKey = "assistantModelInfoID"
+    static let contextKey = "assistantModelContext"
+    static let outputKey = "assistantModelOutput"
+    static let effortsKey = "assistantModelEfforts"
+    static let toolsKey = "assistantModelTools"
 
     static let defaultBaseURL = "https://opencode.ai/zen/go/v1"
+    static let defaultContextWindow = 128_000
+    static let commonEfforts = ["low", "medium", "high", "max"]
 
     static var baseURL: String {
         let value = UserDefaults.standard.string(forKey: baseURLKey) ?? ""
@@ -27,9 +34,73 @@ enum AssistantPrefs {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static var maxSteps: Int {
-        let value = UserDefaults.standard.integer(forKey: maxStepsKey)
-        return value > 0 ? min(max(value, 2), 20) : 8
+    static var thinking: String {
+        let value = UserDefaults.standard.string(forKey: thinkingKey) ?? ""
+        return value.isEmpty ? "auto" : value
+    }
+
+    static var modelInfoID: String {
+        UserDefaults.standard.string(forKey: modelInfoIDKey) ?? ""
+    }
+
+    static func saveModelInfo(_ info: AssistantModelInfo) {
+        let defaults = UserDefaults.standard
+        defaults.set(info.id, forKey: modelInfoIDKey)
+        defaults.set(info.contextWindow ?? 0, forKey: contextKey)
+        defaults.set(info.maxOutput ?? 0, forKey: outputKey)
+        defaults.set(info.reasoningEfforts, forKey: effortsKey)
+        defaults.set(info.supportsTools, forKey: toolsKey)
+        if thinking != "auto", !info.reasoningEfforts.contains(thinking) {
+            defaults.set("auto", forKey: thinkingKey)
+        }
+    }
+
+    static func ensureModelInfo(from models: [AssistantModelInfo]) {
+        let current = model
+        guard !current.isEmpty,
+              let info = models.first(where: { $0.id == current }) else { return }
+        if modelInfoID != current || contextWindow == defaultContextWindow {
+            saveModelInfo(info)
+        }
+    }
+
+    static func resetModelInfo() {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: modelInfoIDKey)
+        defaults.removeObject(forKey: contextKey)
+        defaults.removeObject(forKey: outputKey)
+        defaults.removeObject(forKey: effortsKey)
+        defaults.removeObject(forKey: toolsKey)
+    }
+
+    static var contextWindow: Int {
+        guard modelInfoID == model, modelInfoID.isEmpty == false else {
+            return defaultContextWindow
+        }
+        let value = UserDefaults.standard.integer(forKey: contextKey)
+        return value > 0 ? value : defaultContextWindow
+    }
+
+    static var maxOutput: Int? {
+        guard modelInfoID == model else { return nil }
+        let value = UserDefaults.standard.integer(forKey: outputKey)
+        return value > 0 ? value : nil
+    }
+
+    static var efforts: [String] {
+        guard modelInfoID == model else { return commonEfforts }
+        return UserDefaults.standard.stringArray(forKey: effortsKey) ?? []
+    }
+
+    static var supportsTools: Bool {
+        guard modelInfoID == model else { return true }
+        if UserDefaults.standard.object(forKey: toolsKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: toolsKey)
+    }
+
+    static var effort: String? {
+        let value = thinking
+        return value == "auto" || value == "off" ? nil : value
     }
 }
 

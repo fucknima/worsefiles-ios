@@ -31,7 +31,7 @@
 - 应用数据/扩展/守护进程/系统组的父目录不可列举时，按 inode 扫描发现容器；一次扫描按文件系统分组遍历，同时匹配所有容器根路径，不会为每个入口重复全扫。
 - App 组和 iOS 27 系统路径优先直接列举父目录，失败时自动回退到 inode 扫描。
 - 读取容器的 `com.apple.containermanager.identifier` 与 `.com.apple.mobile_container_manager.metadata.plist`，把 UUID 行显示成 bundle identifier；扫描后默认自动解析，也可在菜单手动重试或停止。
-- 智能助手（只读）：首页“助手”内嵌原生 Swift Agent，直连 OpenCode Go 的 OpenAI 兼容接口，不需要服务器或 iSH。API Key 存 Keychain，模型从 `/models` 选择；请求带 `x-opencode-session`。工具直接走 FileService/SandboxBroker：列出 App、查 App、列目录、stat、读文本、读 plist、搜索、测量容器大小。默认只读，不写入、不删除、不清理、不恢复；工具结果当作不可信数据，文件片段会发给所选模型，首次使用请知情。
+- 智能助手（只读）：首页“助手”内嵌原生 Swift Agent，直连 OpenCode Go 的 OpenAI 兼容接口，不需要服务器或 iSH。API Key 存 Keychain，模型从 `/models` 选择；请求带 `x-opencode-session`。模型元数据里的 `limit.context` 自动决定上下文窗口，`capabilities.reasoning.effort` 决定可选思考强度（自动/低/中/高/最大），强度以 `reasoning_effort` 发送。没有工具步数限制；接近上下文上限时自动把较早对话压缩成摘要。助手会自行完成索引扫描，不必先手动打开“应用数据”。工具直接走 FileService/SandboxBroker：列出 App、查 App、列目录、stat、读文本、读 plist、搜索、测量容器大小。默认只读，不写入、不删除、不清理、不恢复；工具结果当作不可信数据，文件片段会发给所选模型，首次使用请知情。
 - 应用分组：从 LaunchServices CSStore 解析数据容器对应的顶层 `.app` 路径，把“应用数据”分成用户 App、系统 App、服务与扩展；默认只显示用户 App，顶部可切范围，“全部”里再按三类分 section。服务不会因为 `com.apple.` 前缀被误当成系统 App，扩展也不会混进用户列表。
 - 容器行显示 App 名称与图标：iOS 27 的 LaunchServices API 不可用，名称解析 lsd 的 CSStore 数据库，再尝试 App bundle 里的 zh-Hans InfoPlist.strings，内置 Apple App 名称表用中文兜底。图标先试 UIKit 私有方法，再试 LSApplicationProxy 图标，再读 Bundle 图标，最后用按 bundle id 关键词生成的占位图标；缓存到 Application Support。
 - 维护 → 清理缓存：安全模式只删 Library/Caches 与 tmp，标准模式再加日志、Saved Application State、SplashBoard；先按 App 汇总可释放空间，支持逐个勾选、全选/全不选、只看 50 MB/200 MB 以上，确认后删除并重建目录。清理完成后保留剩余列表，不用重新扫描。默认不含系统守护进程，需要单独开关。不含 Documents、App Group、系统容器。

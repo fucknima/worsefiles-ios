@@ -3,7 +3,9 @@
 //  WorseFiles
 //
 //  The on-device agent loop. The model only proposes tool calls; every tool
-//  runs in this process against WorseFiles' checked roots.
+//  runs in this process against WorseFiles' checked roots. There is no step
+//  budget: the loop runs until the model finishes, and compacts the history
+//  when the request approaches the selected model's context window.
 //
 
 import Foundation
@@ -96,20 +98,41 @@ final class AssistantModel: ObservableObject {
         let key = AssistantKeychain.load()
         let model = AssistantPrefs.model
         let baseURL = AssistantPrefs.baseURL
-        let maxSteps = AssistantPrefs.maxSteps
-        var step = 0
+        let tools = AssistantToolRouter.definitions
+        let effort = AssistantPrefs.effort
+
+        await prepareIndexIfNeeded()
+        if Task.isCancelled || activeRunID != runID { return }
+
+        // Fetch model metadata once per selected model if the settings screen
+        // has not already done it, so context-window adaptation is automatic.
+        if AssistantPrefs.modelInfoID != model || AssistantPrefs.modelInfoID.isEmpty {
+            if let models = try? await OpenCodeClient.shared.fetchModels(apiKey: key, baseURL: baseURL) {
+                AssistantPrefs.ensureModelInfo(from: models)
+            }
+        }
+        let effectiveWindow = AssistantPrefs.contextWindow
+
+        var firstRequest = true
+        var lastToolSignature = ""
+        var repeatedToolCount = 0
+        var contextRetryUsed = false
 
         while !Task.isCancelled, activeRunID == runID {
-            if step >= maxSteps {
-                errorMessage = "已达到最大工具步数（\(maxSteps)），先停在这里；可以继续提问让我接着查。"
-                return
+            let didCompact = await compactIfNeeded(key: key,
+                                                   model: model,
+                                                   baseURL: baseURL,
+                                                   window: effectiveWindow,
+                                                   tools: tools)
+            if didCompact {
+                status = "分析压缩后的上下文…"
             }
+            if Task.isCancelled || activeRunID != runID { return }
 
             let placeholderID = UUID()
             messages.append(AssistantMessage(id: placeholderID, role: .assistant))
-            let wire = wireMessages()
-            let tools = AssistantToolRouter.definitions
-            status = step == 0 ? "思考中…" : "分析工具结果…"
+            let wire = AssistantContext.wireMessages(messages, system: AssistantPrompt.system())
+            status = firstRequest ? "思考中…" : "分析工具结果…"
 
             do {
                 let turn = try await OpenCodeClient.shared.streamChat(
@@ -118,11 +141,14 @@ final class AssistantModel: ObservableObject {
                     model: model,
                     sessionID: sessionID,
                     messages: wire,
-                    tools: tools
+                    tools: tools,
+                    reasoningEffort: effort
                 ) { [weak self] piece in
                     self?.appendDelta(placeholderID, piece)
                 }
                 guard activeRunID == runID, !Task.isCancelled else { return }
+                firstRequest = false
+                contextRetryUsed = false
 
                 if let index = messages.firstIndex(where: { $0.id == placeholderID }) {
                     messages[index].content = turn.content
@@ -139,6 +165,18 @@ final class AssistantModel: ObservableObject {
 
                 for call in turn.toolCalls {
                     if Task.isCancelled || activeRunID != runID { return }
+                    let signature = call.name + "\u{1F}" + call.arguments
+                    if signature == lastToolSignature {
+                        repeatedToolCount += 1
+                    } else {
+                        lastToolSignature = signature
+                        repeatedToolCount = 1
+                    }
+                    if repeatedToolCount > 4 {
+                        errorMessage = "检测到重复工具调用，已停止以避免死循环。"
+                        return
+                    }
+
                     status = "调用 \(call.name)…"
                     let result = await AssistantToolRouter.execute(name: call.name, arguments: call.arguments)
                     if Task.isCancelled || activeRunID != runID { return }
@@ -148,11 +186,25 @@ final class AssistantModel: ObservableObject {
                                                      toolName: call.name))
                     save()
                 }
-                step += 1
                 status = "分析工具结果…"
             } catch is CancellationError {
                 return
             } catch {
+                if AssistantContext.isContextLengthError(error.localizedDescription), !contextRetryUsed {
+                    contextRetryUsed = true
+                    if let index = messages.firstIndex(where: { $0.id == placeholderID }),
+                       messages[index].content.isEmpty,
+                       messages[index].toolCalls.isEmpty {
+                        messages.remove(at: index)
+                    }
+                    let compacted = await compactIfNeeded(key: key,
+                                                          model: model,
+                                                          baseURL: baseURL,
+                                                          window: effectiveWindow,
+                                                          tools: tools,
+                                                          force: true)
+                    if compacted { continue }
+                }
                 if let index = messages.firstIndex(where: { $0.id == placeholderID }),
                    messages[index].content.isEmpty,
                    messages[index].toolCalls.isEmpty {
@@ -165,51 +217,118 @@ final class AssistantModel: ObservableObject {
         }
     }
 
+    // MARK: - Index preparation
+
+    /// First send in a fresh install should not require the user to open
+    /// "应用数据" first. Run the shared index scan here, then give the
+    /// LaunchServices catalog a moment to publish names/bundle paths.
+    private func prepareIndexIfNeeded() async {
+        let needsFull = !Catalog.shared.hasSharedScan
+            || Catalog.shared.scanVersion != ContainerIndex.indexVersion
+        status = needsFull ? "首次扫描容器…" : "同步容器索引…"
+        _ = await ContainerIndex.shared.reconcileIfNeeded(minInterval: 0)
+        _ = try? await ContainerIndex.shared.ensureScanned(full: false)
+        let daemons = Catalog.shared.scanRecord(for: Roots.internalDaemon.path)?.paths ?? []
+        AppNames.shared.ensureLoaded(daemonContainers: daemons)
+        if !AppNames.shared.loaded || !AppCatalog.shared.hasMaps {
+            for _ in 0..<30 {
+                if AppNames.shared.loaded && AppCatalog.shared.hasMaps { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+    }
+
+    // MARK: - Context compaction
+
+    /// Returns true when older messages were replaced by a summary.
+    @discardableResult
+    private func compactIfNeeded(key: String,
+                                 model: String,
+                                 baseURL: String,
+                                 window: Int,
+                                 tools: [[String: Any]],
+                                 force: Bool = false) async -> Bool {
+        let threshold = max(4_000, Int(Double(window) * 0.78))
+        let current = AssistantContext.estimate(messages: messages, tools: tools)
+        guard force || current >= threshold else { return false }
+        guard messages.count > 2 else { return false }
+
+        let recentBudget = max(2_000, Int(Double(window) * 0.28))
+        var cut = messages.count
+        var recentTokens = 0
+        for index in stride(from: messages.count - 1, through: 0, by: -1) {
+            let tokens = AssistantContext.messageTokens(messages[index])
+            if recentTokens + tokens > recentBudget && cut < messages.count { break }
+            recentTokens += tokens
+            cut = index
+        }
+        // Never start the kept tail with a tool result: its assistant
+        // tool_calls message must stay with it, or the next request is invalid.
+        while cut > 0 && messages[cut].role == .tool {
+            cut -= 1
+        }
+        if cut == 0 && messages.count > 4 {
+            cut = max(1, messages.count / 2)
+            while cut < messages.count && messages[cut].role == .tool { cut += 1 }
+        }
+        guard cut > 0, cut < messages.count else { return false }
+
+        let old = Array(messages[..<cut])
+        let recent = Array(messages[cut...])
+        guard !old.isEmpty else { return false }
+
+        status = "压缩上下文…"
+        let transcriptLimit = max(4_000, min(50_000, window / 8))
+        let transcript = AssistantContext.summaryTranscript(old, maxChars: transcriptLimit)
+        let summary = await summarize(old: old,
+                                      transcript: transcript,
+                                      key: key,
+                                      model: model,
+                                      baseURL: baseURL)
+        let summaryMessage = AssistantMessage(role: .summary,
+                                              content: summary.isEmpty ? "较早的 \(old.count) 条消息已省略。" : summary)
+        messages = [summaryMessage] + recent
+        save()
+        return true
+    }
+
+    private func summarize(old: [AssistantMessage],
+                           transcript: String,
+                           key: String,
+                           model: String,
+                           baseURL: String) async -> String {
+        guard !transcript.isEmpty else { return "" }
+        let prompt: [[String: Any]] = [
+            ["role": "system", "content": """
+            你负责压缩较早的对话，供后续继续执行任务使用。输出简洁的中文摘要，尽量保留：
+            用户目标与约束、已确认的事实和结论、关键 App 名称/bundle id/文件路径、工具结果中的关键数据、尚未完成的事项。
+            不要编造未出现的信息；不要调用工具；不超过约 1200 字。
+            """],
+            ["role": "user", "content": "以下是较早的对话记录：\n\(transcript)"],
+        ]
+        do {
+            let turn = try await OpenCodeClient.shared.streamChat(
+                apiKey: key,
+                baseURL: baseURL,
+                model: model,
+                sessionID: sessionID,
+                messages: prompt,
+                tools: [],
+                reasoningEffort: nil
+            ) { _ in }
+            let text = turn.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { return String(text.prefix(6_000)) }
+        } catch {
+            // Fall back to a deterministic compact note below.
+        }
+        let fallback = AssistantContext.summaryTranscript(old, maxChars: 2_000)
+        return "（模型摘要不可用，以下为较早内容的摘录）\n\(fallback)"
+    }
+
     private func appendDelta(_ id: UUID, _ piece: String) {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
         messages[index].content += piece
         status = "生成中…"
-    }
-
-    // MARK: - Wire format
-
-    private func wireMessages() -> [[String: Any]] {
-        var wire: [[String: Any]] = [["role": "system", "content": AssistantPrompt.system()]]
-        for message in messages {
-            switch message.role {
-            case .user:
-                wire.append(["role": "user", "content": message.content])
-            case .assistant:
-                if message.toolCalls.isEmpty {
-                    wire.append(["role": "assistant", "content": message.content])
-                } else {
-                    let calls: [[String: Any]] = message.toolCalls.map { call in
-                        [
-                            "id": call.id,
-                            "type": "function",
-                            "function": [
-                                "name": call.name,
-                                "arguments": call.arguments.isEmpty ? "{}" : call.arguments,
-                            ],
-                        ]
-                    }
-                    wire.append([
-                        "role": "assistant",
-                        "content": message.content.isEmpty ? NSNull() : message.content,
-                        "tool_calls": calls,
-                    ])
-                }
-            case .tool:
-                var item: [String: Any] = [
-                    "role": "tool",
-                    "tool_call_id": message.toolCallID ?? "",
-                    "content": message.content,
-                ]
-                if let name = message.toolName { item["name"] = name }
-                wire.append(item)
-            }
-        }
-        return wire
     }
 
     private func save() {

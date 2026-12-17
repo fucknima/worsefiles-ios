@@ -266,6 +266,20 @@ private struct AssistantMessageRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         case .tool:
             ToolResultCard(message: message)
+        case .summary:
+            VStack(alignment: .leading, spacing: 6) {
+                Label("上下文已压缩", systemImage: "arrow.triangle.merge")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(message.content)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
     }
 }
@@ -357,7 +371,7 @@ struct AssistantSettingsView: View {
     @State private var apiKey = AssistantKeychain.load()
     @AppStorage(AssistantPrefs.baseURLKey) private var baseURL = AssistantPrefs.defaultBaseURL
     @AppStorage(AssistantPrefs.modelKey) private var model = ""
-    @AppStorage(AssistantPrefs.maxStepsKey) private var maxSteps = 8
+    @AppStorage(AssistantPrefs.thinkingKey) private var thinking = "auto"
 
     @State private var models: [AssistantModelInfo] = []
     @State private var loading = false
@@ -432,7 +446,7 @@ struct AssistantSettingsView: View {
                     if !models.isEmpty {
                         ForEach(models) { item in
                             Button {
-                                model = item.id
+                                select(model: item)
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -461,11 +475,16 @@ struct AssistantSettingsView: View {
                 }
 
                 Section {
-                    Stepper("最大工具步数：\(maxSteps)", value: $maxSteps, in: 2...20)
+                    Picker("思考强度", selection: $thinking) {
+                        Text("自动（不传）").tag("auto")
+                        ForEach(AssistantPrefs.efforts, id: \.self) { effort in
+                            Text(thinkingTitle(effort)).tag(effort)
+                        }
+                    }
                 } header: {
-                    Text("限制")
+                    Text("模型能力")
                 } footer: {
-                    Text("每一步是一次模型请求；达到上限后助手会停下来，避免无限循环和消耗额度。")
+                    Text("当前模型上下文窗口约 \(AssistantPrefs.contextWindow) tokens。\n自动不传 reasoning_effort，由 OpenCode Go 决定；其他值作为 reasoning_effort 发送。\n接近上下文上限时会自动压缩较早的对话，没有工具步数限制。")
                 }
 
                 Section {
@@ -474,6 +493,21 @@ struct AssistantSettingsView: View {
                         .foregroundStyle(.secondary)
                 } header: {
                     Text("说明")
+                }
+            }
+            .onAppear {
+                if thinking != "auto", !AssistantPrefs.efforts.contains(thinking) {
+                    thinking = "auto"
+                }
+            }
+            .onChange(of: model) { _, newValue in
+                if let info = models.first(where: { $0.id == newValue }) {
+                    AssistantPrefs.saveModelInfo(info)
+                } else if AssistantPrefs.modelInfoID != newValue {
+                    AssistantPrefs.resetModelInfo()
+                }
+                if thinking != "auto", !AssistantPrefs.efforts.contains(thinking) {
+                    thinking = "auto"
                 }
             }
             .navigationTitle("助手设置")
@@ -492,6 +526,26 @@ struct AssistantSettingsView: View {
                     .bold()
                 }
             }
+        }
+    }
+
+    private func select(model info: AssistantModelInfo) {
+        model = info.id
+        AssistantPrefs.saveModelInfo(info)
+        if thinking != "auto", !info.reasoningEfforts.contains(thinking) {
+            thinking = "auto"
+        }
+    }
+
+    private func thinkingTitle(_ value: String) -> String {
+        switch value.lowercased() {
+        case "minimal": return "最低（minimal）"
+        case "low": return "低（low）"
+        case "medium": return "中（medium）"
+        case "high": return "高（high）"
+        case "xhigh": return "很高（xhigh）"
+        case "max": return "最大（max）"
+        default: return value
         }
     }
 
@@ -522,6 +576,11 @@ struct AssistantSettingsView: View {
                 message = list.isEmpty ? "没有返回模型" : "已获取 \(list.count) 个模型"
                 if model.isEmpty, let first = list.first?.id {
                     model = first
+                }
+                if let selected = list.first(where: { $0.id == model }) {
+                    select(model: selected)
+                } else {
+                    AssistantPrefs.ensureModelInfo(from: list)
                 }
             } catch {
                 models = []
