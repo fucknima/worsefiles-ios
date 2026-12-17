@@ -12,6 +12,7 @@
 #import "WFAppGroups.h"
 #import "WFInstalledApps.h"
 #import "WFLaunchServices.h"
+#import "blob_swap.h"
 #import "WFClone.h"
 #import "WQNames.h"
 

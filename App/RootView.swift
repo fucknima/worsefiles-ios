@@ -92,19 +92,19 @@ struct RootView: View {
                             title: "系统不受支持",
                             subtitle: "worse_query 面向 iOS 26 与 27。当前 iOS \(Roots.majorVersion)，本应用沙盒与 App Group 仍可浏览。",
                             detail: nil)
-                } else if groupAvailable && Roots.verifiedVersion {
+                } else if escapeAvailable && Roots.verifiedVersion {
                     RootRow(symbol: "checkmark.shield.fill",
                             tint: .green,
                             title: "环境就绪",
-                            subtitle: "App Group 可用，iOS 27.0.1 实测通过。",
+                            subtitle: environmentSubtitle,
                             detail: nil)
-                } else if groupAvailable && Roots.testedWindow {
+                } else if escapeAvailable && Roots.testedWindow {
                     RootRow(symbol: "exclamationmark.triangle.fill",
                             tint: .orange,
                             title: "系统版本未完全验证",
                             subtitle: "仅 iOS 27.0.1 实测；当前 iOS \(Roots.majorVersion)。仍可尝试，失败时先看诊断。",
                             detail: "诊断")
-                } else if groupAvailable {
+                } else if escapeAvailable {
                     RootRow(symbol: "exclamationmark.triangle.fill",
                             tint: .orange,
                             title: "系统版本未测试",
@@ -323,6 +323,17 @@ struct RootView: View {
 
     private var groupAvailable: Bool {
         groupContainerURL != nil
+    }
+
+    private var escapeAvailable: Bool {
+        groupAvailable || BlobswapSupport.activeCount > 0
+    }
+
+    private var environmentSubtitle: String {
+        if groupAvailable {
+            return "App Group 可用，iOS 27.0.1 实测通过。"
+        }
+        return "blobswap 已授权 \(BlobswapSupport.activeCount) 个根目录，无需 App Group。"
     }
 
     private var appVersion: String {

@@ -43,6 +43,9 @@ final class AppModel: ObservableObject {
     init() {
         load()
         JobCenter.shared.register()
+        Task.detached(priority: .utility) {
+            BlobswapSupport.bootstrapIfNeeded()
+        }
         FileService.shared.prepare()
         Log.info("WorseFiles started, iOS \(Roots.majorVersion)")
         activationObserver = NotificationCenter.default.addObserver(

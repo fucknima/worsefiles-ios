@@ -16,14 +16,24 @@ final class AssistantModel: ObservableObject {
     @Published var messages: [AssistantMessage] = []
     @Published var draft = ""
     @Published var isRunning = false
-    @Published var status = ""
+    @Published var status = "" {
+        didSet {
+            guard isRunning, oldValue != status else { return }
+            JobCenter.shared.update(phase: status, completed: 0, total: 0)
+        }
+    }
     @Published var errorMessage: String?
     @Published private(set) var modelName = AssistantPrefs.model
     @Published private(set) var hasKey = AssistantKeychain.hasKey()
+    @Published private(set) var contextUsed = 0
+    @Published private(set) var contextWindow = AssistantPrefs.contextWindow
 
     private var sessionID: String
     private var runTask: Task<Void, Never>?
+    private var runToken: CancelToken?
     private var activeRunID: UUID?
+    private var ownsBackgroundJob = false
+    private var deltaCounter = 0
 
     init() {
         if let disk = AssistantStore.load() {
@@ -33,11 +43,13 @@ final class AssistantModel: ObservableObject {
             messages = []
             sessionID = UUID().uuidString
         }
+        updateContextUsage()
     }
 
     func reloadSettings() {
         modelName = AssistantPrefs.model
         hasKey = AssistantKeychain.hasKey()
+        updateContextUsage()
     }
 
     func newConversation() {
@@ -50,10 +62,16 @@ final class AssistantModel: ObservableObject {
 
     func stop() {
         activeRunID = nil
+        runToken?.cancel()
+        runToken = nil
         runTask?.cancel()
         runTask = nil
         isRunning = false
         status = ""
+        if ownsBackgroundJob {
+            ownsBackgroundJob = false
+            JobCenter.shared.finish(success: false)
+        }
     }
 
     func send() {
@@ -74,24 +92,35 @@ final class AssistantModel: ObservableObject {
         save()
 
         let runID = UUID()
+        let token = CancelToken()
         activeRunID = runID
+        runToken = token
         isRunning = true
         status = "思考中…"
+        ownsBackgroundJob = JobCenter.shared.begin(title: "智能助手",
+                                                   subtitle: "思考中…",
+                                                   token: token)
         runTask = Task { [weak self] in
-            await self?.runLoop(runID: runID)
+            await self?.runLoop(runID: runID, token: token)
         }
     }
 
     // MARK: - Loop
 
-    private func runLoop(runID: UUID) async {
+    private func runLoop(runID: UUID, token: CancelToken) async {
         defer {
             if activeRunID == runID {
                 activeRunID = nil
+                runToken = nil
                 runTask = nil
                 isRunning = false
                 status = ""
                 save()
+                updateContextUsage()
+                if ownsBackgroundJob {
+                    ownsBackgroundJob = false
+                    JobCenter.shared.finish(success: !token.isCancelled)
+                }
             }
         }
 
@@ -112,13 +141,14 @@ final class AssistantModel: ObservableObject {
             }
         }
         let effectiveWindow = AssistantPrefs.contextWindow
+        updateContextUsage()
 
         var firstRequest = true
         var lastToolSignature = ""
         var repeatedToolCount = 0
         var contextRetryUsed = false
 
-        while !Task.isCancelled, activeRunID == runID {
+        while !Task.isCancelled, activeRunID == runID, !token.isCancelled {
             let didCompact = await compactIfNeeded(key: key,
                                                    model: model,
                                                    baseURL: baseURL,
@@ -127,7 +157,7 @@ final class AssistantModel: ObservableObject {
             if didCompact {
                 status = "分析压缩后的上下文…"
             }
-            if Task.isCancelled || activeRunID != runID { return }
+            if Task.isCancelled || activeRunID != runID || token.isCancelled { return }
 
             let placeholderID = UUID()
             messages.append(AssistantMessage(id: placeholderID, role: .assistant))
@@ -146,7 +176,7 @@ final class AssistantModel: ObservableObject {
                 ) { [weak self] piece in
                     self?.appendDelta(placeholderID, piece)
                 }
-                guard activeRunID == runID, !Task.isCancelled else { return }
+                guard activeRunID == runID, !Task.isCancelled, !token.isCancelled else { return }
                 firstRequest = false
                 contextRetryUsed = false
 
@@ -164,7 +194,7 @@ final class AssistantModel: ObservableObject {
                 }
 
                 for call in turn.toolCalls {
-                    if Task.isCancelled || activeRunID != runID { return }
+                    if Task.isCancelled || activeRunID != runID || token.isCancelled { return }
                     let signature = call.name + "\u{1F}" + call.arguments
                     if signature == lastToolSignature {
                         repeatedToolCount += 1
@@ -179,7 +209,7 @@ final class AssistantModel: ObservableObject {
 
                     status = "调用 \(call.name)…"
                     let result = await AssistantToolRouter.execute(name: call.name, arguments: call.arguments)
-                    if Task.isCancelled || activeRunID != runID { return }
+                    if Task.isCancelled || activeRunID != runID || token.isCancelled { return }
                     messages.append(AssistantMessage(role: .tool,
                                                      content: result,
                                                      toolCallID: call.id,
@@ -190,6 +220,7 @@ final class AssistantModel: ObservableObject {
             } catch is CancellationError {
                 return
             } catch {
+                if token.isCancelled || Task.isCancelled { return }
                 if AssistantContext.isContextLengthError(error.localizedDescription), !contextRetryUsed {
                     contextRetryUsed = true
                     if let index = messages.firstIndex(where: { $0.id == placeholderID }),
@@ -329,11 +360,20 @@ final class AssistantModel: ObservableObject {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
         messages[index].content += piece
         status = "生成中…"
+        deltaCounter += 1
+        if deltaCounter % 64 == 0 { updateContextUsage() }
     }
 
     private func save() {
         AssistantStore.save(AssistantDisk(sessionID: sessionID,
                                           messages: messages,
                                           updatedAt: Date()))
+        updateContextUsage()
+    }
+
+    private func updateContextUsage() {
+        contextWindow = AssistantPrefs.contextWindow
+        contextUsed = AssistantContext.estimate(messages: messages,
+                                                tools: AssistantToolRouter.definitions)
     }
 }

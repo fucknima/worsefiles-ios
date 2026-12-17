@@ -54,5 +54,14 @@ WQ Files. The technique and parser were adapted, not copied verbatim.
 The SwiftUI application, engine, project files, and icon are original work and
 are released under the same GPL-3.0 terms. The full license text is in LICENSE.
 
+blobswap (rooootdev)
+https://github.com/rooootdev/blobswap
+License: GPL-3.0
+
+Bridge/blob_swap.m, Bridge/blob_swap.h, Bridge/bookmark.m and
+Bridge/bookmark.h are copied from blobswap. WorseFiles uses bs_grant to
+obtain optional whole-root sandbox extensions for /private/var/mobile/Containers
+before falling back to worse_query. blobswap credits lostfnm's hotd0g.
+
 WorseFiles is not affiliated with Apple or with forcequitOS. It is a developer
 tool and a proof of concept, not a jailbreak.

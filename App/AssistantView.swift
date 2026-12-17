@@ -171,6 +171,7 @@ struct AssistantView: View {
 
     private var composer: some View {
         VStack(spacing: 6) {
+            contextBar
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("问点什么…", text: $model.draft, axis: .vertical)
                     .lineLimit(1...5)
@@ -218,6 +219,28 @@ struct AssistantView: View {
         .padding(.top, 8)
         .padding(.bottom, 6)
         .background(.bar)
+    }
+
+    private var contextBar: some View {
+        let window = max(1, model.contextWindow)
+        let fraction = min(1, max(0, Double(model.contextUsed) / Double(window)))
+        let percent = Int((Double(model.contextUsed) / Double(window) * 100).rounded())
+        return HStack(spacing: 6) {
+            Image(systemName: "rectangle.stack")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text("上下文 \(model.contextUsed.formatted()) / \(model.contextWindow.formatted())")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            ProgressView(value: fraction)
+                .frame(width: 58)
+                .tint(fraction >= 0.78 ? .orange : .accentColor)
+            Text("\(percent)%")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(fraction >= 0.78 ? .orange : .secondary)
+        }
+        .padding(.horizontal, 4)
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {

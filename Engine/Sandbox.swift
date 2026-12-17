@@ -62,6 +62,7 @@ final class SandboxBroker: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.kestrel.worsefiles.sandbox")
     private var handles: [String: Int64] = [:]
+    private var nativeKeys: Set<String> = []
     private var order: [String] = []
     private let limit = 6
 
@@ -72,6 +73,14 @@ final class SandboxBroker: @unchecked Sendable {
             if let existing = handles[key] {
                 touchLocked(key)
                 return existing
+            }
+            if BlobswapSupport.covers(key) {
+                evictIfNeededLocked()
+                handles[key] = 0
+                nativeKeys.insert(key)
+                order.append(key)
+                if !quiet { Log.info("access \(key) → blobswap") }
+                return 0
             }
             evictIfNeededLocked()
             let group = AppSettings.appGroupID
@@ -100,10 +109,13 @@ final class SandboxBroker: @unchecked Sendable {
 
     func releaseAll() {
         queue.sync {
-            for (_, handle) in handles {
-                worse_query_release(handle)
+            for (key, handle) in handles {
+                if !nativeKeys.contains(key) {
+                    worse_query_release(handle)
+                }
             }
             handles.removeAll()
+            nativeKeys.removeAll()
             order.removeAll()
             Log.info("release all sandbox handles")
         }
@@ -133,7 +145,9 @@ final class SandboxBroker: @unchecked Sendable {
     private func releaseLocked(_ key: String, quiet: Bool = false) {
         order.removeAll { $0 == key }
         guard let handle = handles.removeValue(forKey: key) else { return }
-        worse_query_release(handle)
+        if nativeKeys.remove(key) == nil {
+            worse_query_release(handle)
+        }
         if !quiet {
             Log.info("release \(key)")
         }
