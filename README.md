@@ -29,7 +29,7 @@
   - iOS 27：`/private/var/containers/Data/System`、`/private/var/containers/Shared/SystemGroup`
   - 本应用沙盒、Documents、App Group 根目录
 - 应用数据/扩展/守护进程/系统组的父目录不可列举时，按 inode 扫描发现容器；一次扫描按文件系统分组遍历，同时匹配所有容器根路径，不会为每个入口重复全扫。
-- 漏洞机制：启动后在后台尝试 blobswap 的 VoiceShortcuts 书签解析，为应用数据、扩展、App Group 根目录各拿一个整根沙盒扩展；成功时 `SandboxBroker` 直接走 POSIX，不再逐容器 `worse_query`，也无需 App Group。blobswap 失败或系统已修复时自动回退 `worse_query`（仍需要 App Group）。blobswap 是公开 0-day，仅适合自签自用。诊断页显示 blobswap 根数量和当前回退状态。
+- 漏洞机制：启动后在后台尝试 hotd0g/blobswap 的 VoiceShortcuts 书签解析，优先拿整个 `/private/var/mobile` 根（PhotosFileProvider 相对穿越同样可达 Containers、Media、Library），失败再逐个尝试应用数据、扩展、App Group 根；成功时 `SandboxBroker` 对覆盖路径直接走 POSIX，不再逐容器 `worse_query`，也无需 App Group。索引扫描在根可列举时直接列出容器父目录，不再跑 inode 全量扫描；失败才回退 inode 扫描和 `worse_query`（仍需要 App Group）。blobswap 是公开 0-day，仅适合自签自用。诊断页显示 blobswap 根数量、容器扫描方式与回退状态。
 - App 组和 iOS 27 系统路径优先直接列举父目录，失败时自动回退到 inode 扫描。
 - 读取容器的 `com.apple.containermanager.identifier` 与 `.com.apple.mobile_container_manager.metadata.plist`，把 UUID 行显示成 bundle identifier；扫描后默认自动解析，也可在菜单手动重试或停止。
 - 智能助手（可读写、敏感操作需确认、可后台继续）：首页“助手”内嵌原生 Swift Agent，直连 OpenCode Go 的 OpenAI 兼容接口，不需要服务器或 iSH。API Key 存 Keychain，模型从 `/models` 选择；请求带 `x-opencode-session`。模型元数据里的 `limit.context` 自动决定上下文窗口，`capabilities.reasoning.effort` 决定可选思考强度（自动/低/中/高/最大），强度以 `reasoning_effort` 发送。对话可通过 BGContinuedProcessingTask 在后台继续；聊天窗顶部实时显示当前上下文 token 数与模型总上下文。没有工具步数限制；接近上下文上限时自动把较早对话压缩成摘要。助手会自行完成索引扫描，不必先手动打开“应用数据”。工具直接走 FileService/SandboxBroker：列出 App、查 App、列目录、stat、读文本、读 plist、搜索、测量容器大小，以及写入/编辑、新建文件夹、复制、移动、重命名、删除、列出备份、备份、恢复、清理扫描和清理执行。所有写入、删除、移动、重命名、恢复、清理等敏感操作都必须先通过原生确认 sheet；模型不能自行批准，文件内容当作不可信数据；文件片段会发给所选模型，首次使用请知情。

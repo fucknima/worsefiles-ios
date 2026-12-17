@@ -58,6 +58,7 @@ final class ContainerIndex: ObservableObject {
     @Published private(set) var installedPathCount = 0
     @Published private(set) var installedListAvailable = false
     @Published private(set) var installedListSource: String?
+    @Published private(set) var lastScanMode = "未扫描"
 
     private var running: Task<ContainerScanSummary, Error>?
     private var reconcileTask: Task<ContainerReconcileSummary, Never>?
@@ -315,6 +316,11 @@ final class ContainerIndex: ObservableObject {
         }.value
         let directRoots = Array(direct.keys)
         let scanRoots = roots.filter { direct[$0] == nil }
+        if !directRoots.isEmpty {
+            lastScanMode = scanRoots.isEmpty ? "直接列举" : "直接列举 \(directRoots.count) 根 + inode 扫描 \(scanRoots.count) 根"
+        } else {
+            lastScanMode = "inode 扫描"
+        }
         let directByRoot = directRoots.isEmpty
             ? [:]
             : catalog.mergeRootScan(results: direct,
