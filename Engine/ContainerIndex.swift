@@ -306,35 +306,57 @@ final class ContainerIndex: ObservableObject {
         }
         let start: UInt64 = replace ? 1 : watermark + 1
 
-        let scanToken = CancelToken()
-        token = scanToken
-        progress = ScanStatus(done: 0, total: end - start + 1, started: Date())
-        Log.info("index scan \(start)…\(end) full=\(replace)")
-
-        let found = await Task.detached(priority: .userInitiated) {
-            ContainerScanner.shared.scan(roots: roots,
-                                         start: start,
-                                         end: end,
-                                         token: scanToken) { done in
-                Task { @MainActor [weak self] in
-                    guard let self, self.token === scanToken, var status = self.progress else { return }
-                    let processed = done >= start ? done - start + 1 : 0
-                    status.done = min(status.total, processed)
-                    self.progress = status
-                }
-            }
+        // After blobswap/hotd0g grants a container parent, it is an ordinary
+        // readable directory. Listing it is O(children) instead of walking
+        // every inode up to the baseline. Only fall back to the inode walk
+        // for roots that really refused a direct listing.
+        let direct = await Task.detached(priority: .userInitiated) {
+            Self.directRootPaths(roots)
         }.value
+        let directRoots = Array(direct.keys)
+        let scanRoots = roots.filter { !direct.contains($0) }
+        let directByRoot = directRoots.isEmpty
+            ? [:]
+            : catalog.mergeRootScan(results: direct,
+                                    roots: directRoots,
+                                    watermark: end,
+                                    replace: true,
+                                    version: Self.indexVersion)
+        var addedByRoot = directByRoot
+        var found: [String: [String]] = [:]
 
-        guard token === scanToken else { throw ContainerIndexError.cancelled }
-        token = nil
-        progress = nil
-        if scanToken.isCancelled { throw ContainerIndexError.cancelled }
+        if !scanRoots.isEmpty {
+            let scanToken = CancelToken()
+            token = scanToken
+            progress = ScanStatus(done: 0, total: end - start + 1, started: Date())
+            Log.info("index scan \(start)…\(end) full=\(replace)")
+            found = await Task.detached(priority: .userInitiated) {
+                ContainerScanner.shared.scan(roots: scanRoots,
+                                             start: start,
+                                             end: end,
+                                             token: scanToken) { done in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.token === scanToken, var status = self.progress else { return }
+                        let processed = done >= start ? done - start + 1 : 0
+                        status.done = min(status.total, processed)
+                        self.progress = status
+                    }
+                }
+            }.value
+            guard token === scanToken else { throw ContainerIndexError.cancelled }
+            token = nil
+            progress = nil
+            if scanToken.isCancelled { throw ContainerIndexError.cancelled }
+            let scannedByRoot = catalog.mergeRootScan(results: found,
+                                                      roots: scanRoots,
+                                                      watermark: end,
+                                                      replace: replace,
+                                                      version: Self.indexVersion)
+            for (root, paths) in scannedByRoot {
+                addedByRoot[root, default: []].append(contentsOf: paths)
+            }
+        }
 
-        let addedByRoot = catalog.mergeRootScan(results: found,
-                                                roots: roots,
-                                                watermark: end,
-                                                replace: replace,
-                                                version: Self.indexVersion)
         let addedPaths = addedByRoot.values.flatMap { $0 }
         let added = addedPaths.count
         let dataRoot = PathTool.canonical(Roots.dataApplication.path)
@@ -355,8 +377,27 @@ final class ContainerIndex: ObservableObject {
             Log.info("index scan done: +\(added), total=\(total) [\(counts)]")
         }
         NotificationCenter.default.post(name: .worseFilesIndexUpdated, object: nil)
-
         return ContainerScanSummary(added: added, addedApps: addedApps, total: total, full: replace)
+    }
+
+    private nonisolated static func directRootPaths(_ roots: [String]) -> [String: [String]] {
+        var result: [String: [String]] = [:]
+        let manager = FileManager.default
+        for root in roots {
+            let key = PathTool.canonical(root)
+            guard let names = try? manager.contentsOfDirectory(atPath: key) else { continue }
+            var children: [String] = []
+            for name in names where !name.hasPrefix(".") {
+                let path = key + "/" + name
+                var isDirectory: ObjCBool = false
+                guard manager.fileExists(atPath: path, isDirectory: &isDirectory),
+                      isDirectory.boolValue else { continue }
+                children.append(PathTool.canonical(path))
+            }
+            children.sort()
+            result[key] = children
+        }
+        return result
     }
 
     // A reinstall creates a new UUID under a fresh inode. Resolve the bundle

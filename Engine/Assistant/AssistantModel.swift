@@ -63,6 +63,7 @@ final class AssistantModel: ObservableObject {
     func stop() {
         activeRunID = nil
         runToken?.cancel()
+        AssistantApprovalCenter.shared.cancelIfPending()
         runToken = nil
         runTask?.cancel()
         runTask = nil

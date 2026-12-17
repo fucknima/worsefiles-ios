@@ -206,7 +206,7 @@ struct SettingsView: View {
         } header: {
             Text("智能助手")
         } footer: {
-            Text("配置 API Key、服务地址、模型和最大工具步数。API Key 保存在 Keychain；当前版本只读。")
+            Text("配置 API Key、服务地址、模型和思考强度。API Key 保存在 Keychain；写入、删除、恢复、清理等敏感操作会在助手里弹出确认。")
         }
     }
 

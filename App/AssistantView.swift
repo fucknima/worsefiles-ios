@@ -8,6 +8,7 @@ import UIKit
 
 struct AssistantView: View {
     @StateObject private var model = AssistantModel()
+    @ObservedObject private var approvals = AssistantApprovalCenter.shared
     @State private var showSettings = false
     @State private var confirmNew = false
     @FocusState private var composing: Bool
@@ -86,6 +87,9 @@ struct AssistantView: View {
         .sheet(isPresented: $showSettings) {
             AssistantSettingsView()
         }
+        .sheet(item: $approvals.pending) { request in
+            AssistantApprovalSheet(request: request)
+        }
         .confirmationDialog("开始新对话？", isPresented: $confirmNew, titleVisibility: .visible) {
             Button("清空当前对话", role: .destructive) {
                 model.newConversation()
@@ -125,7 +129,7 @@ struct AssistantView: View {
                 }
             }
 
-            Text("可以直接查看其他 App 的容器：找 App、列目录、读文本/plist、搜索和看占用。当前版本只读，写入和清理请在 WorseFiles 界面里确认执行。")
+            Text("可以查看和修改其他 App 的容器：找 App、列目录、读写文件、复制/移动/删除、备份/恢复、预览并清理缓存。所有敏感操作都会先弹出原生确认，只有你点允许才会执行。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
@@ -209,7 +213,7 @@ struct AssistantView: View {
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 Spacer()
-                Text("只读")
+                Text("写入需确认")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -511,7 +515,7 @@ struct AssistantSettingsView: View {
                 }
 
                 Section {
-                    Text("当前版本为只读助手：可以读取、搜索、看大小和 plist，不能写入、删除、清理或恢复。文件片段会发送到 OpenCode 模型，敏感文件不要提问。")
+                    Text("助手拥有 WorseFiles 的文件权限；写入、编辑、删除、移动、恢复、清理等敏感操作都会先弹出原生确认。文件片段会发送到 OpenCode 模型，敏感文件不要提问；不确定的操作先备份。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } header: {
@@ -610,6 +614,70 @@ struct AssistantSettingsView: View {
                 errorMessage = error.localizedDescription
             }
             loading = false
+        }
+    }
+}
+
+
+// MARK: - Approval sheet
+
+struct AssistantApprovalSheet: View {
+    let request: AssistantApprovalRequest
+
+    @ObservedObject private var approvals = AssistantApprovalCenter.shared
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(request.title,
+                              systemImage: request.destructive ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
+                            .font(.headline)
+                            .foregroundStyle(request.destructive ? .orange : .primary)
+                        Text(request.destructive ? "这是敏感/破坏性操作，请核对路径和影响范围。" : "请确认是否允许助手执行此操作。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Section {
+                    Text(request.detail)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } header: {
+                    Text("内容")
+                }
+
+                Section {
+                    Button {
+                        approvals.approve()
+                        dismiss()
+                    } label: {
+                        Label(request.confirmTitle,
+                              systemImage: request.destructive ? "trash" : "checkmark.circle.fill")
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                    .foregroundStyle(request.destructive ? .red : .accentColor)
+
+                    Button("取消") {
+                        approvals.deny()
+                        dismiss()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("需要确认")
+            .navigationBarTitleDisplayMode(.inline)
+            .onDisappear {
+                if approvals.pending?.id == request.id {
+                    approvals.deny()
+                }
+            }
         }
     }
 }

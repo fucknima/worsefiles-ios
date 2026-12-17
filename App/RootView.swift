@@ -140,7 +140,7 @@ struct RootView: View {
         } header: {
             Text("助手")
         } footer: {
-            Text("当前版本只读；文件片段会发送给模型。")
+            Text("可读写容器；敏感操作会先弹出确认；文件片段会发送给模型。")
         }
     }
 

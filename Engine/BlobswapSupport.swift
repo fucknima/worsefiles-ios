@@ -43,16 +43,24 @@ enum BlobswapSupport {
         lock.unlock()
 
         var granted: [String] = []
+        // One whole /private/var/mobile grant covers Containers, Media and
+        // Library. If the system refuses the broad root, fall back to the
+        // three roots WorseFiles actually browses.
         let candidates = [
-            Roots.dataApplication.path,
-            Roots.pluginKit.path,
-            Roots.appGroup.path,
+            "/private/var/mobile",
+            "/private/var/mobile/Containers",
+            "/private/var/mobile/Containers/Data/Application",
+            "/private/var/mobile/Containers/Data/PluginKitPlugin",
+            "/private/var/mobile/Containers/Shared/AppGroup",
+            "/private/var/mobile/Media",
+            "/private/var/mobile/Library",
         ]
         for path in candidates {
             let canonical = PathTool.canonical(path)
             canonical.withCString { bs_grant($0) }
             if FileManager.default.isReadableFile(atPath: canonical) {
                 granted.append(canonical)
+                if canonical == "/private/var/mobile" { break }
             }
         }
 
